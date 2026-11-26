@@ -136,7 +136,7 @@ export default async function promoRoutes(fastify) {
     return `${prefix}.${stamp}${rand}`;
   };
 
-  const insertChildren = async (trx, kodePromosi, payload) => {
+  const insertChildren = async (trx, kodePromosi, payload, { skipBundling = false } = {}) => {
     const targetToko = Array.isArray(payload.target_toko) ? payload.target_toko : [];
     for (const kode_toko of targetToko) {
       await trx
@@ -278,7 +278,7 @@ export default async function promoRoutes(fastify) {
     // Bundling records
     const bundlingItems = Array.isArray(payload.bundling_items) ? payload.bundling_items : [];
     const barcodeBundling = String(payload.barcode_bundling || payload.header?.barcode_bundling || "").trim();
-    if (bundlingItems.length > 0 || barcodeBundling) {
+    if (!skipBundling && (bundlingItems.length > 0 || barcodeBundling)) {
       let totalReal = Number(payload.total_harga_real || 0);
       let totalBundling = Number(payload.total_harga_bundling || 0);
 
@@ -335,7 +335,7 @@ export default async function promoRoutes(fastify) {
     }
   };
 
-  const deleteChildren = async (trx, kodePromosi) => {
+  const deleteChildren = async (trx, kodePromosi, { skipBundling = false } = {}) => {
     await trx
       .request()
       .input("kode_t_promosi", sql.VarChar(50), kodePromosi)
@@ -353,8 +353,14 @@ export default async function promoRoutes(fastify) {
          DELETE FROM dbo.GWEN_d_promosi_payment_method WHERE kode_t_promosi = @kode_t_promosi;
          DELETE FROM dbo.GWEN_d_promosi_target_toko WHERE kode_t_promosi = @kode_t_promosi;
          DELETE FROM dbo.GWEN_d_promosi_banner WHERE kode_t_promosi = @kode_t_promosi;
-         DELETE FROM dbo.GWEN_d_promosi_bundling_item WHERE kode_t_promosi = @kode_t_promosi;
-         DELETE FROM dbo.GWEN_t_promosi_bundling WHERE kode_t_promosi = @kode_t_promosi;`
+         ${
+           skipBundling
+             ? ""
+             : `IF OBJECT_ID('dbo.GWEN_d_promosi_bundling_item', 'U') IS NOT NULL
+                  DELETE FROM dbo.GWEN_d_promosi_bundling_item WHERE kode_t_promosi = @kode_t_promosi;
+                IF OBJECT_ID('dbo.GWEN_t_promosi_bundling', 'U') IS NOT NULL
+                  DELETE FROM dbo.GWEN_t_promosi_bundling WHERE kode_t_promosi = @kode_t_promosi;`
+         }`
       );
   };
 
@@ -565,7 +571,6 @@ export default async function promoRoutes(fastify) {
                time_from = @time_from,
                time_to = @time_to,
                jenis_sumber = @jenis_sumber,
-               barcode_bundling = @barcode_bundling,
                status_aktif = @status_aktif,
                status_approval = @status_approval,
                budget_total = @budget_total,
@@ -682,8 +687,8 @@ export default async function promoRoutes(fastify) {
         await trx.begin();
         try {
           await upsertPromoHeaderToTarget(trx, payload.header);
-          await deleteChildren(trx, kode);
-          await insertChildren(trx, kode, payload);
+          await deleteChildren(trx, kode, { skipBundling: true });
+          await insertChildren(trx, kode, payload, { skipBundling: true });
           await trx.commit();
           const result = {
             label: target.label,
@@ -1038,6 +1043,22 @@ export default async function promoRoutes(fastify) {
         );
       payload.banners = bannerRes.recordset || [];
 
+      const bundlingHeaderRes = await pool
+        .request()
+        .input("kode_t_promosi", sql.VarChar(50), kode)
+        .query(`SELECT * FROM dbo.GWEN_t_promosi_bundling WHERE kode_t_promosi = @kode_t_promosi;`);
+
+      const bundlingItemsRes = await pool
+        .request()
+        .input("kode_t_promosi", sql.VarChar(50), kode)
+        .query(`SELECT * FROM dbo.GWEN_d_promosi_bundling_item WHERE kode_t_promosi = @kode_t_promosi ORDER BY id ASC;`);
+
+      payload.bundling_header = bundlingHeaderRes.recordset?.[0] || null;
+      payload.bundling_items = bundlingItemsRes.recordset || [];
+      if (payload.bundling_header?.barcode_bundling) {
+        payload.header.barcode_bundling = payload.bundling_header.barcode_bundling;
+      }
+
       return reply.send(payload);
     } catch (err) {
       fastify.log.error({ err }, "Failed fetch promosi detail");
@@ -1095,13 +1116,13 @@ export default async function promoRoutes(fastify) {
         .query(
           `INSERT INTO dbo.GWEN_t_promosi (
              kode_t_promosi, nama_promosi, deskripsi, valid_from, valid_to, time_from, time_to, jenis_sumber,
-             status_aktif, status_approval, budget_total, max_total_item, max_total_redeem_trx,
+             barcode_bundling, status_aktif, status_approval, budget_total, max_total_item, max_total_redeem_trx,
              redeem_mode, max_redeem_times_per_trx, max_redeem_per_customer, redeem_scope_per_customer,
              payment_scope, created_by, created_at, updated_by, updated_at
            )
            VALUES (
              @kode_t_promosi, @nama_promosi, @deskripsi, @valid_from, @valid_to, @time_from, @time_to,
-             @jenis_sumber, @status_aktif, @status_approval, @budget_total, @max_total_item, @max_total_redeem_trx,
+             @jenis_sumber, @barcode_bundling, @status_aktif, @status_approval, @budget_total, @max_total_item, @max_total_redeem_trx,
              @redeem_mode, @max_redeem_times_per_trx, @max_redeem_per_customer, @redeem_scope_per_customer,
              @payment_scope, @created_by, @created_at, @updated_by, @updated_at
            );`
@@ -1151,6 +1172,7 @@ export default async function promoRoutes(fastify) {
         .input("time_from", sql.VarChar(8), header.time_from)
         .input("time_to", sql.VarChar(8), header.time_to)
         .input("jenis_sumber", sql.VarChar(20), header.jenis_sumber)
+        .input("barcode_bundling", sql.VarChar(50), header.barcode_bundling || null)
         .input("status_aktif", sql.Bit, header.status_aktif)
         .input("budget_total", sql.Decimal(18, 2), header.budget_total)
         .input("max_total_item", sql.Int, header.max_total_item)
@@ -1171,6 +1193,7 @@ export default async function promoRoutes(fastify) {
                time_from = @time_from,
                time_to = @time_to,
                jenis_sumber = @jenis_sumber,
+               barcode_bundling = @barcode_bundling,
                status_aktif = @status_aktif,
                budget_total = @budget_total,
                max_total_item = @max_total_item,
