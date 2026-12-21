@@ -5,6 +5,23 @@ import { createKasirPool, ensureKasirTargetsTable, getKasirTargets } from "../ut
 export default async function promoRoutes(fastify) {
   const { sql, pool } = fastify.mssql;
   await ensureKasirTargetsTable({ pool, sql });
+  try {
+    await pool.request().query(`
+      IF OBJECT_ID('dbo.GWEN_t_promosi_bundling', 'U') IS NOT NULL
+      BEGIN
+        IF COL_LENGTH('dbo.GWEN_t_promosi_bundling', 'is_batal') IS NULL
+          ALTER TABLE dbo.GWEN_t_promosi_bundling ADD is_batal BIT NOT NULL CONSTRAINT DF_GWEN_t_promosi_bundling_is_batal DEFAULT 0;
+        IF COL_LENGTH('dbo.GWEN_t_promosi_bundling', 'canceled_by') IS NULL
+          ALTER TABLE dbo.GWEN_t_promosi_bundling ADD canceled_by VARCHAR(100) NULL;
+        IF COL_LENGTH('dbo.GWEN_t_promosi_bundling', 'canceled_at') IS NULL
+          ALTER TABLE dbo.GWEN_t_promosi_bundling ADD canceled_at DATETIME2 NULL;
+        IF COL_LENGTH('dbo.GWEN_t_promosi_bundling', 'cancel_reason') IS NULL
+          ALTER TABLE dbo.GWEN_t_promosi_bundling ADD cancel_reason VARCHAR(255) NULL;
+      END
+    `);
+  } catch (err) {
+    fastify.log.warn({ err }, "Skipping GWEN_t_promosi_bundling schema ensure");
+  }
   const imageStorage = {
     endpoint: process.env.IMAGE_STORAGE_ENDPOINT || "https://img.gwencosmetic.com",
     publicUrl: (process.env.IMAGE_STORAGE_PUBLIC_URL || "https://img.gwencosmetic.com").replace(/\/+$/, ""),
@@ -77,7 +94,7 @@ export default async function promoRoutes(fastify) {
     barcode_bundling: body.barcode_bundling ? String(body.barcode_bundling).trim() : null,
     status_aktif: body.status_aktif === 0 || body.status_aktif === false ? 0 : 1,
     status_approval:
-      body.status_approval === 1 || body.status_approval === 2
+      [0, 1, 2, 3].includes(Number(body.status_approval))
         ? Number(body.status_approval)
         : 0,
     budget_total: body.budget_total != null ? Number(body.budget_total) : null,
@@ -478,6 +495,12 @@ export default async function promoRoutes(fastify) {
       if (payload.bundling_header?.barcode_bundling) {
         payload.header.barcode_bundling = payload.bundling_header.barcode_bundling;
       }
+      if (payload.bundling_header?.is_batal) {
+        payload.header.status_approval = 3;
+        payload.header.rejected_by = payload.bundling_header.canceled_by || payload.header.rejected_by;
+        payload.header.rejected_at = payload.bundling_header.canceled_at || payload.header.rejected_at;
+        payload.header.catatan_approval = payload.bundling_header.cancel_reason || payload.header.catatan_approval;
+      }
 
 
     return payload;
@@ -498,7 +521,8 @@ export default async function promoRoutes(fastify) {
     req.input("time_to", sql.VarChar(8), formatTimeForDb(header.time_to));
     req.input("jenis_sumber", sql.VarChar(20), header.jenis_sumber || null);
     req.input("status_aktif", sql.Bit, Number(header.status_aktif) === 1 ? 1 : 0);
-    req.input("status_approval", sql.Int, Number(header.status_approval || 0));
+    const kasirApproval = Number(header.status_approval || 0) === 3 ? 2 : Number(header.status_approval || 0);
+    req.input("status_approval", sql.Int, kasirApproval);
     req.input("budget_total", sql.Decimal(18, 2), header.budget_total != null ? Number(header.budget_total) : null);
     req.input("budget_terpakai", sql.Decimal(18, 2), numberOrZero(header.budget_terpakai));
     req.input("max_total_item", sql.Int, header.max_total_item != null ? Number(header.max_total_item) : null);
@@ -539,7 +563,7 @@ export default async function promoRoutes(fastify) {
         .input("time_to", sql.VarChar(8), formatTimeForDb(header.time_to))
         .input("jenis_sumber", sql.VarChar(20), header.jenis_sumber || null)
         .input("status_aktif", sql.Bit, Number(header.status_aktif) === 1 ? 1 : 0)
-        .input("status_approval", sql.Int, Number(header.status_approval || 0))
+        .input("status_approval", sql.Int, kasirApproval)
         .input("budget_total", sql.Decimal(18, 2), header.budget_total != null ? Number(header.budget_total) : null)
         .input("budget_terpakai", sql.Decimal(18, 2), numberOrZero(header.budget_terpakai))
         .input("max_total_item", sql.Int, header.max_total_item != null ? Number(header.max_total_item) : null)
@@ -611,7 +635,7 @@ export default async function promoRoutes(fastify) {
       .input("time_to", sql.VarChar(8), formatTimeForDb(header.time_to))
       .input("jenis_sumber", sql.VarChar(20), header.jenis_sumber || null)
       .input("status_aktif", sql.Bit, Number(header.status_aktif) === 1 ? 1 : 0)
-      .input("status_approval", sql.Int, Number(header.status_approval || 0))
+      .input("status_approval", sql.Int, kasirApproval)
       .input("budget_total", sql.Decimal(18, 2), header.budget_total != null ? Number(header.budget_total) : null)
       .input("budget_terpakai", sql.Decimal(18, 2), numberOrZero(header.budget_terpakai))
       .input("max_total_item", sql.Int, header.max_total_item != null ? Number(header.max_total_item) : null)
@@ -785,8 +809,15 @@ export default async function promoRoutes(fastify) {
            p.time_to,
            p.jenis_sumber,
            p.status_aktif,
-           p.status_approval,
+           CASE WHEN ISNULL(pb.is_batal, 0) = 1 THEN 3 ELSE p.status_approval END AS status_approval,
+           p.approved_by,
            p.approved_at,
+           p.rejected_by,
+           p.rejected_at,
+           COALESCE(pb.cancel_reason, p.catatan_approval) AS catatan_approval,
+           ISNULL(pb.is_batal, 0) AS is_batal,
+           pb.canceled_by,
+           pb.canceled_at,
            p.budget_total,
            COALESCE(promo_usage.total_discount, p.budget_terpakai, 0) AS budget_terpakai,
            p.max_total_item,
@@ -842,7 +873,7 @@ export default async function promoRoutes(fastify) {
            GROUP BY LTRIM(RTRIM(promo_code))
          ) promo_usage ON promo_usage.promo_code = p.kode_t_promosi
          WHERE (@q IS NULL OR p.nama_promosi LIKE @q OR p.deskripsi LIKE @q OR pb.barcode_bundling LIKE @q OR p.barcode_bundling LIKE @q)
-           AND (@status IS NULL OR p.status_approval = @status)
+           AND (@status IS NULL OR (CASE WHEN ISNULL(pb.is_batal, 0) = 1 THEN 3 ELSE p.status_approval END) = @status)
            AND (@aktif IS NULL OR p.status_aktif = @aktif)
            AND (@date_from IS NULL OR CONVERT(date, p.valid_to) >= @date_from)
            AND (@date_to IS NULL OR CONVERT(date, p.valid_from) <= @date_to)
@@ -1058,6 +1089,12 @@ export default async function promoRoutes(fastify) {
       if (payload.bundling_header?.barcode_bundling) {
         payload.header.barcode_bundling = payload.bundling_header.barcode_bundling;
       }
+      if (payload.bundling_header?.is_batal) {
+        payload.header.status_approval = 3;
+        payload.header.rejected_by = payload.bundling_header.canceled_by || payload.header.rejected_by;
+        payload.header.rejected_at = payload.bundling_header.canceled_at || payload.header.rejected_at;
+        payload.header.catatan_approval = payload.bundling_header.cancel_reason || payload.header.catatan_approval;
+      }
 
       return reply.send(payload);
     } catch (err) {
@@ -1174,6 +1211,8 @@ export default async function promoRoutes(fastify) {
         .input("jenis_sumber", sql.VarChar(20), header.jenis_sumber)
         .input("barcode_bundling", sql.VarChar(50), header.barcode_bundling || null)
         .input("status_aktif", sql.Bit, header.status_aktif)
+        .input("status_approval", sql.Int, header.status_approval)
+        .input("reset_approval", sql.Bit, body.reset_approval ? 1 : 0)
         .input("budget_total", sql.Decimal(18, 2), header.budget_total)
         .input("max_total_item", sql.Int, header.max_total_item)
         .input("max_total_redeem_trx", sql.Int, header.max_total_redeem_trx)
@@ -1195,6 +1234,12 @@ export default async function promoRoutes(fastify) {
                jenis_sumber = @jenis_sumber,
                barcode_bundling = @barcode_bundling,
                status_aktif = @status_aktif,
+               status_approval = CASE WHEN @reset_approval = 1 THEN @status_approval ELSE status_approval END,
+               approved_by = CASE WHEN @reset_approval = 1 THEN NULL ELSE approved_by END,
+               approved_at = CASE WHEN @reset_approval = 1 THEN NULL ELSE approved_at END,
+               rejected_by = CASE WHEN @reset_approval = 1 THEN NULL ELSE rejected_by END,
+               rejected_at = CASE WHEN @reset_approval = 1 THEN NULL ELSE rejected_at END,
+               catatan_approval = CASE WHEN @reset_approval = 1 THEN NULL ELSE catatan_approval END,
                budget_total = @budget_total,
                max_total_item = @max_total_item,
                max_total_redeem_trx = @max_total_redeem_trx,
@@ -1281,6 +1326,22 @@ export default async function promoRoutes(fastify) {
     if (!kode) return reply.code(400).send({ message: "kode promosi tidak valid" });
 
     try {
+      const checkRes = await pool
+        .request()
+        .input("kode_t_promosi", sql.VarChar(50), kode)
+        .query(`
+          SELECT TOP 1 p.status_approval, ISNULL(pb.is_batal, 0) AS is_batal
+          FROM dbo.GWEN_t_promosi p
+          LEFT JOIN dbo.GWEN_t_promosi_bundling pb ON pb.kode_t_promosi = p.kode_t_promosi
+          WHERE p.kode_t_promosi = @kode_t_promosi;
+        `);
+      if (!checkRes.recordset?.length) {
+        return reply.code(404).send({ message: "Promosi tidak ditemukan" });
+      }
+      if (Number(checkRes.recordset[0].status_approval) === 3 || Number(checkRes.recordset[0].is_batal) === 1) {
+        return reply.code(400).send({ message: "Promo yang sudah dibatalkan tidak dapat di-approve" });
+      }
+
       const res = await pool
         .request()
         .input("kode_t_promosi", sql.VarChar(50), kode)
@@ -1289,16 +1350,20 @@ export default async function promoRoutes(fastify) {
         .query(
           `UPDATE dbo.GWEN_t_promosi
            SET status_approval = 1,
+               status_aktif = 1,
                approved_by = @approved_by,
                approved_at = @approved_at,
                rejected_by = NULL,
-               rejected_at = NULL
+               rejected_at = NULL,
+               catatan_approval = NULL,
+               updated_by = @approved_by,
+               updated_at = @approved_at
            WHERE kode_t_promosi = @kode_t_promosi;`
         );
       if (!res.rowsAffected?.[0]) {
         return reply.code(404).send({ message: "Promosi tidak ditemukan" });
       }
-      return reply.send({ kode_t_promosi: kode, status_approval: 1 });
+      return reply.send({ kode_t_promosi: kode, status_approval: 1, status_aktif: 1, approved_by: approvedBy });
     } catch (err) {
       fastify.log.error({ err }, "Failed approve promosi");
       return reply.code(500).send({ message: "Gagal approve promosi" });
@@ -1309,11 +1374,27 @@ export default async function promoRoutes(fastify) {
     const kode = String(request.params?.id || "").trim();
     const body = request.body || {};
     const rejectedBy = String(body.rejected_by || "Admin").trim();
-    const note = body.catatan_approval ? String(body.catatan_approval) : null;
+    const note = body.catatan_approval ? String(body.catatan_approval).trim() : null;
     const now = new Date();
     if (!kode) return reply.code(400).send({ message: "kode promosi tidak valid" });
 
     try {
+      const checkRes = await pool
+        .request()
+        .input("kode_t_promosi", sql.VarChar(50), kode)
+        .query(`
+          SELECT TOP 1 p.status_approval, ISNULL(pb.is_batal, 0) AS is_batal
+          FROM dbo.GWEN_t_promosi p
+          LEFT JOIN dbo.GWEN_t_promosi_bundling pb ON pb.kode_t_promosi = p.kode_t_promosi
+          WHERE p.kode_t_promosi = @kode_t_promosi;
+        `);
+      if (!checkRes.recordset?.length) {
+        return reply.code(404).send({ message: "Promosi tidak ditemukan" });
+      }
+      if (Number(checkRes.recordset[0].status_approval) === 3 || Number(checkRes.recordset[0].is_batal) === 1) {
+        return reply.code(400).send({ message: "Promo yang sudah dibatalkan tidak dapat di-reject" });
+      }
+
       const res = await pool
         .request()
         .input("kode_t_promosi", sql.VarChar(50), kode)
@@ -1323,18 +1404,85 @@ export default async function promoRoutes(fastify) {
         .query(
           `UPDATE dbo.GWEN_t_promosi
            SET status_approval = 2,
+               status_aktif = 0,
                rejected_by = @rejected_by,
                rejected_at = @rejected_at,
-               catatan_approval = @catatan_approval
+               catatan_approval = @catatan_approval,
+               updated_by = @rejected_by,
+               updated_at = @rejected_at
            WHERE kode_t_promosi = @kode_t_promosi;`
         );
       if (!res.rowsAffected?.[0]) {
         return reply.code(404).send({ message: "Promosi tidak ditemukan" });
       }
-      return reply.send({ kode_t_promosi: kode, status_approval: 2 });
+      return reply.send({ kode_t_promosi: kode, status_approval: 2, status_aktif: 0, rejected_by: rejectedBy });
     } catch (err) {
       fastify.log.error({ err }, "Failed reject promosi");
       return reply.code(500).send({ message: "Gagal reject promosi" });
+    }
+  });
+
+  fastify.post("/:id/cancel", async (request, reply) => {
+    const kode = String(request.params?.id || "").trim();
+    const body = request.body || {};
+    const cancelledBy = String(body.cancelled_by || body.updated_by || "Admin").trim();
+    const note = body.catatan_approval || body.reason ? String(body.catatan_approval || body.reason).trim() : null;
+    const now = new Date();
+    if (!kode) return reply.code(400).send({ message: "kode promosi tidak valid" });
+
+    try {
+      const res = await pool
+        .request()
+        .input("kode_t_promosi", sql.VarChar(50), kode)
+        .input("cancelled_by", sql.VarChar(100), cancelledBy)
+        .input("cancelled_at", sql.DateTime2, now)
+        .input("catatan_approval", sql.VarChar(255), note)
+        .query(
+          `UPDATE dbo.GWEN_t_promosi
+           SET status_approval = 2,
+               status_aktif = 0,
+               rejected_by = @cancelled_by,
+               rejected_at = @cancelled_at,
+               catatan_approval = @catatan_approval,
+               updated_by = @cancelled_by,
+               updated_at = @cancelled_at
+           WHERE kode_t_promosi = @kode_t_promosi;`
+        );
+      if (!res.rowsAffected?.[0]) {
+        return reply.code(404).send({ message: "Promosi tidak ditemukan" });
+      }
+
+      await pool
+        .request()
+        .input("kode_t_promosi", sql.VarChar(50), kode)
+        .input("cancelled_by", sql.VarChar(100), cancelledBy)
+        .input("cancelled_at", sql.DateTime2, now)
+        .input("cancel_reason", sql.VarChar(255), note)
+        .query(
+          `IF EXISTS (SELECT 1 FROM dbo.GWEN_t_promosi_bundling WHERE kode_t_promosi = @kode_t_promosi)
+           BEGIN
+             UPDATE dbo.GWEN_t_promosi_bundling
+             SET is_batal = 1,
+                 canceled_by = @cancelled_by,
+                 canceled_at = @cancelled_at,
+                 cancel_reason = @cancel_reason,
+                 updated_at = @cancelled_at
+             WHERE kode_t_promosi = @kode_t_promosi;
+           END
+           ELSE
+           BEGIN
+             INSERT INTO dbo.GWEN_t_promosi_bundling
+               (kode_t_promosi, barcode_bundling, is_batal, canceled_by, canceled_at, cancel_reason)
+             SELECT kode_t_promosi, ISNULL(barcode_bundling, kode_t_promosi), 1, @cancelled_by, @cancelled_at, @cancel_reason
+             FROM dbo.GWEN_t_promosi
+             WHERE kode_t_promosi = @kode_t_promosi;
+           END`
+        );
+
+      return reply.send({ kode_t_promosi: kode, status_approval: 3, status_aktif: 0, is_batal: 1, cancelled_by: cancelledBy });
+    } catch (err) {
+      fastify.log.error({ err }, "Failed cancel promosi");
+      return reply.code(500).send({ message: "Gagal membatalkan promosi" });
     }
   });
 

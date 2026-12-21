@@ -6,6 +6,7 @@ import JsBarcode from "jsbarcode";
 import {
   AlertCircle,
   ArrowLeft,
+  Ban,
   Barcode,
   Calendar,
   CheckCircle2,
@@ -82,8 +83,13 @@ interface PromoBundlingRow {
   time_from: string | null;
   time_to: string | null;
   jenis_sumber: string;
-  status_aktif: number;
+  status_aktif: number | boolean;
   status_approval: number;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  rejected_by?: string | null;
+  rejected_at?: string | null;
+  catatan_approval?: string | null;
   barcode_bundling: string | null;
   total_harga_real: number | null;
   total_harga_bundling: number | null;
@@ -91,6 +97,36 @@ interface PromoBundlingRow {
   total_bundling_items?: number | null;
   target_toko?: string | null;
 }
+
+const getApprovalMeta = (status?: number | null) => {
+  const code = Number(status ?? 0);
+  if (code === 1) {
+    return {
+      code: 1,
+      label: "Approved",
+      badgeClass: "bg-emerald-50 text-emerald-700 border border-emerald-200",
+    };
+  }
+  if (code === 2) {
+    return {
+      code: 2,
+      label: "Rejected",
+      badgeClass: "bg-rose-50 text-rose-700 border border-rose-200",
+    };
+  }
+  if (code === 3) {
+    return {
+      code: 3,
+      label: "Batal",
+      badgeClass: "bg-slate-100 text-slate-700 border border-slate-300",
+    };
+  }
+  return {
+    code: 0,
+    label: "Pending",
+    badgeClass: "bg-amber-50 text-amber-700 border border-amber-200",
+  };
+};
 
 // Visual Barcode SVG component with JsBarcode
 function BarcodeVisual({
@@ -313,7 +349,6 @@ export default function PromoBundlingPage() {
       const params = new URLSearchParams();
       params.set("bundle_only", "1");
       if (listQuery.trim()) params.set("q", listQuery.trim());
-      if (statusApprovalFilter !== "semua") params.set("status", statusApprovalFilter);
       if (statusAktifFilter !== "semua") params.set("aktif", statusAktifFilter);
 
       const res = await fetch(`${API_BASE}/promos?${params.toString()}`);
@@ -327,7 +362,25 @@ export default function PromoBundlingPage() {
     } finally {
       setPromoLoading(false);
     }
-  }, [API_BASE, listQuery, statusAktifFilter, statusApprovalFilter]);
+  }, [API_BASE, listQuery, statusAktifFilter]);
+
+  const statusCounts = useMemo(() => {
+    const counts = { all: promoRows.length, pending: 0, approved: 0, rejected: 0, batal: 0 };
+    promoRows.forEach((r) => {
+      const s = Number(r.status_approval ?? 0);
+      if (s === 1) counts.approved += 1;
+      else if (s === 2) counts.rejected += 1;
+      else if (s === 3) counts.batal += 1;
+      else counts.pending += 1;
+    });
+    return counts;
+  }, [promoRows]);
+
+  const displayedPromoRows = useMemo(() => {
+    if (statusApprovalFilter === "semua") return promoRows;
+    const target = Number(statusApprovalFilter);
+    return promoRows.filter((r) => Number(r.status_approval ?? 0) === target);
+  }, [promoRows, statusApprovalFilter]);
 
   useEffect(() => {
     if (tab === "list") {
@@ -532,8 +585,9 @@ export default function PromoBundlingPage() {
         time_to: jamSelesai ? `${jamSelesai}:00` : "23:59:59",
         jenis_sumber: "BUNDLING",
         barcode_bundling: barcodeBundling.trim(),
-        status_aktif: 1,
+        status_aktif: 0,
         status_approval: 0,
+        reset_approval: Boolean(editingId),
         updated_by: getUsername(),
         target_toko: Array.from(selectedToko),
         total_harga_real: totals.totalReal,
@@ -588,35 +642,13 @@ export default function PromoBundlingPage() {
         throw new Error(errData?.message || `HTTP ${res.status}`);
       }
 
-      const confirmResult = await Swal.fire({
+      await Swal.fire({
         title: "Berhasil Disimpan!",
-        text: `Program Promo Bundling "${namaPromo}" dengan barcode ${barcodeBundling} siap digunakan. Apakah ingin langsung mencetak label barcode?`,
+        text: `Program Promo Bundling "${namaPromo}" dengan barcode ${barcodeBundling} berhasil disimpan dengan status Menunggu Approval (Pending). Silakan lakukan proses Approve pada daftar program agar promo aktif dan barcode siap dicetak.`,
         icon: "success",
-        showCancelButton: true,
-        confirmButtonText: "Cetak Label Barcode Sekarang",
-        cancelButtonText: "Kembali ke Daftar",
+        confirmButtonText: "Kembali ke Daftar",
         confirmButtonColor: "#10b981",
       });
-
-      if (confirmResult.isConfirmed) {
-        setPrintData({
-          nama_promosi: namaPromo.trim(),
-          barcode_bundling: barcodeBundling.trim(),
-          total_harga_real: totals.totalReal,
-          total_harga_bundling: totals.totalPromo,
-          total_diskon: totals.totalDiskon,
-          valid_from: tanggalMulai,
-          valid_to: tanggalSelesai,
-          items: bundlingItems.map((b) => ({
-            nama_barang: b.nama_barang,
-            nama_varian: b.nama_varian,
-            qty: b.qty,
-            harga_real: b.harga_real,
-            harga_promo: b.harga_promo,
-          })),
-        });
-        setPrintModalOpen(true);
-      }
 
       setTab("list");
       fetchPromos();
@@ -739,8 +771,124 @@ export default function PromoBundlingPage() {
     }
   };
 
+  // Approve Promo Bundling
+  const handleApprovePromo = async (kode: string, nama: string) => {
+    const confirm = await Swal.fire({
+      title: "Approve Program Bundling?",
+      text: `Program "${nama}" akan diubah menjadi Approved dan Aktif sehingga barcode bundling siap dicetak & digunakan.`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonText: "Ya, Approve",
+      cancelButtonText: "Kembali",
+      confirmButtonColor: "#059669",
+    });
+    if (!confirm.isConfirmed) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/promos/${encodeURIComponent(kode)}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved_by: getUsername() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || `HTTP ${res.status}`);
+      await Swal.fire("Berhasil Approved!", `Program "${nama}" kini berstatus Approved & Aktif.`, "success");
+      await fetchPromos();
+      if (detailModalOpen && detailData?.header?.kode_t_promosi === kode) {
+        setDetailModalOpen(false);
+      }
+    } catch (err: any) {
+      console.error("Failed approve promo", err);
+      Swal.fire("Gagal Approve Promo", err?.message || String(err), "error");
+    }
+  };
+
+  // Reject Promo Bundling
+  const handleRejectPromo = async (kode: string, nama: string) => {
+    const result = await Swal.fire({
+      title: "Reject Program Bundling?",
+      text: `Program "${nama}" akan ditolak (Rejected) dan tidak aktif.`,
+      input: "text",
+      inputLabel: "Alasan Penolakan (Opsional)",
+      inputPlaceholder: "Contoh: Harga paket perlu disesuaikan lagi",
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonText: "Ya, Reject",
+      cancelButtonText: "Kembali",
+      confirmButtonColor: "#e11d48",
+    });
+    if (!result.isConfirmed) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/promos/${encodeURIComponent(kode)}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rejected_by: getUsername(),
+          catatan_approval: result.value ? String(result.value).trim() : null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || `HTTP ${res.status}`);
+      await Swal.fire("Berhasil Rejected", `Program "${nama}" telah ditolak.`, "success");
+      await fetchPromos();
+      if (detailModalOpen && detailData?.header?.kode_t_promosi === kode) {
+        setDetailModalOpen(false);
+      }
+    } catch (err: any) {
+      console.error("Failed reject promo", err);
+      Swal.fire("Gagal Reject Promo", err?.message || String(err), "error");
+    }
+  };
+
+  // Batal (Cancel) Promo Bundling
+  const handleCancelPromo = async (kode: string, nama: string) => {
+    const result = await Swal.fire({
+      title: "Batalkan Program Bundling?",
+      text: `Program "${nama}" akan diubah ke status Batal dan dinonaktifkan.`,
+      input: "text",
+      inputLabel: "Alasan Pembatalan (Opsional)",
+      inputPlaceholder: "Contoh: Program bundling dibatalkan / diganti paket baru",
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonText: "Ya, Batalkan Program",
+      cancelButtonText: "Kembali",
+      confirmButtonColor: "#475569",
+    });
+    if (!result.isConfirmed) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/promos/${encodeURIComponent(kode)}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cancelled_by: getUsername(),
+          catatan_approval: result.value ? String(result.value).trim() : null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || `HTTP ${res.status}`);
+      await Swal.fire("Program Dibatalkan", `Program "${nama}" kini berstatus Batal.`, "success");
+      await fetchPromos();
+      if (detailModalOpen && detailData?.header?.kode_t_promosi === kode) {
+        setDetailModalOpen(false);
+      }
+    } catch (err: any) {
+      console.error("Failed cancel promo", err);
+      Swal.fire("Gagal Membatalkan Promo", err?.message || String(err), "error");
+    }
+  };
+
   // Open Print Modal for existing row
   const handleOpenPrintModalForRow = async (row: PromoBundlingRow) => {
+    if (Number(row.status_approval ?? 0) !== 1) {
+      Swal.fire(
+        "Belum Approved",
+        "Program bundling harus berstatus Approved terlebih dahulu sebelum mencetak label barcode.",
+        "warning"
+      );
+      return;
+    }
     try {
       const res = await fetch(`${API_BASE}/promos/${encodeURIComponent(row.kode_t_promosi)}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -859,6 +1007,38 @@ export default function PromoBundlingPage() {
       {/* TAB 1: LIST PROMO BUNDLING */}
       {tab === "list" && (
         <div className="space-y-4">
+          {/* Quick Status Approval Filter Pills */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            {[
+              { key: "semua", label: "Semua Program", count: statusCounts.all, activeCls: "bg-gray-900 text-white border-gray-900", idleCls: "bg-white text-gray-700 border-gray-200 hover:bg-gray-50" },
+              { key: "0", label: "Pending Approval", count: statusCounts.pending, activeCls: "bg-amber-600 text-white border-amber-600", idleCls: "bg-amber-50/70 text-amber-800 border-amber-200 hover:bg-amber-100/70" },
+              { key: "1", label: "Approved", count: statusCounts.approved, activeCls: "bg-emerald-600 text-white border-emerald-600", idleCls: "bg-emerald-50/70 text-emerald-800 border-emerald-200 hover:bg-emerald-100/70" },
+              { key: "2", label: "Rejected", count: statusCounts.rejected, activeCls: "bg-rose-600 text-white border-rose-600", idleCls: "bg-rose-50/70 text-rose-800 border-rose-200 hover:bg-rose-100/70" },
+              { key: "3", label: "Batal", count: statusCounts.batal, activeCls: "bg-slate-700 text-white border-slate-700", idleCls: "bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200/70" },
+            ].map((pill) => {
+              const isActive = statusApprovalFilter === pill.key;
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={() => setStatusApprovalFilter(pill.key)}
+                  className={`px-3.5 py-2.5 rounded-xl border text-left transition-all flex items-center justify-between shadow-2xs ${
+                    isActive ? `${pill.activeCls} shadow-sm font-bold` : `${pill.idleCls} font-semibold`
+                  }`}
+                >
+                  <span className="text-xs truncate">{pill.label}</span>
+                  <span
+                    className={`ml-2 px-2 py-0.5 rounded-full text-xs font-extrabold ${
+                      isActive ? "bg-white/20 text-white" : "bg-white/80 text-gray-800 border border-black/5"
+                    }`}
+                  >
+                    {pill.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* Filter Bar */}
           <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-xs flex flex-wrap items-center justify-between gap-3">
             <div className="relative flex-1 min-w-[240px]">
@@ -879,9 +1059,10 @@ export default function PromoBundlingPage() {
                 className="px-3 py-2 text-xs border border-gray-200 rounded-xl bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="semua">Semua Status Approval</option>
-                <option value="1">Approved</option>
                 <option value="0">Pending Approval</option>
+                <option value="1">Approved</option>
                 <option value="2">Rejected</option>
+                <option value="3">Batal</option>
               </select>
 
               <select
@@ -914,26 +1095,33 @@ export default function PromoBundlingPage() {
               </div>
             ) : promoError ? (
               <div className="py-12 text-center text-rose-600 text-sm">{promoError}</div>
-            ) : promoRows.length === 0 ? (
+            ) : displayedPromoRows.length === 0 ? (
               <div className="py-16 px-4 text-center space-y-3">
                 <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto border border-emerald-100 shadow-xs">
                   <Package className="w-8 h-8" />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-base font-semibold text-gray-800">Belum ada program promo bundling</p>
+                  <p className="text-base font-semibold text-gray-800">
+                    {promoRows.length === 0
+                      ? "Belum ada program promo bundling"
+                      : "Tidak ada program bundling untuk filter status ini"}
+                  </p>
                   <p className="text-xs text-gray-500 max-w-md mx-auto">
-                    Saat ini belum ada promo bundling yang dibuat. Klik tombol di bawah untuk membuat program paket
-                    bundling pertama Anda.
+                    {promoRows.length === 0
+                      ? "Saat ini belum ada promo bundling yang dibuat. Klik tombol di bawah untuk membuat program paket bundling pertama Anda."
+                      : "Coba ubah filter status approval atau kata kunci pencarian di atas."}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleOpenCreateForm}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 shadow-sm transition-all inline-flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  Buat Promo Bundling Sekarang
-                </button>
+                {promoRows.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={handleOpenCreateForm}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 shadow-sm transition-all inline-flex items-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Buat Promo Bundling Sekarang
+                  </button>
+                )}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -946,16 +1134,22 @@ export default function PromoBundlingPage() {
                       <th className="px-4 py-3.5 text-right">Harga Real (Normal)</th>
                       <th className="px-4 py-3.5 text-right">Harga Bundling</th>
                       <th className="px-4 py-3.5 text-right">Hemat</th>
-                      <th className="px-4 py-3.5 text-center">Status</th>
+                      <th className="px-4 py-3.5 text-center">Status Approval</th>
+                      <th className="px-4 py-3.5 text-center">Approval Program</th>
                       <th className="px-4 py-3.5 text-center">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 text-gray-800">
-                    {promoRows.map((row) => {
+                    {displayedPromoRows.map((row) => {
                       const totalReal = Number(row.total_harga_real || 0);
                       const totalBundling = Number(row.total_harga_bundling || 0);
                       const totalDiskon = Number(row.total_diskon || Math.max(0, totalReal - totalBundling));
                       const persenDiskon = totalReal > 0 ? (totalDiskon / totalReal) * 100 : 0;
+                      const approvalMeta = getApprovalMeta(row.status_approval);
+                      const isPending = approvalMeta.code === 0;
+                      const isApproved = approvalMeta.code === 1;
+                      const isRejected = approvalMeta.code === 2;
+                      const isBatal = approvalMeta.code === 3;
 
                       return (
                         <tr key={row.kode_t_promosi} className="hover:bg-emerald-50/30 transition-colors">
@@ -1007,29 +1201,74 @@ export default function PromoBundlingPage() {
                           <td className="px-4 py-3.5 text-center">
                             <div className="space-y-1">
                               <span
-                                className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                                  row.status_approval === 1
-                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                    : row.status_approval === 2
-                                    ? "bg-rose-50 text-rose-700 border border-rose-200"
-                                    : "bg-amber-50 text-amber-700 border border-amber-200"
-                                }`}
+                                className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold ${approvalMeta.badgeClass}`}
                               >
-                                {row.status_approval === 1
-                                  ? "Approved"
-                                  : row.status_approval === 2
-                                  ? "Rejected"
-                                  : "Pending"}
+                                {approvalMeta.label}
                               </span>
                               <div>
                                 <span
                                   className={`text-[10px] font-medium ${
-                                    row.status_aktif === 1 ? "text-emerald-700" : "text-gray-400"
+                                    Number(row.status_aktif) === 1 && isApproved ? "text-emerald-700" : "text-gray-400"
                                   }`}
                                 >
-                                  {row.status_aktif === 1 ? "● Aktif" : "○ Nonaktif"}
+                                  {Number(row.status_aktif) === 1 && isApproved
+                                    ? "● Aktif"
+                                    : isBatal
+                                    ? "✕ Dibatalkan"
+                                    : "○ Nonaktif"}
                                 </span>
                               </div>
+                              {(isApproved && row.approved_by) && (
+                                <div className="text-[10px] text-gray-500">Oleh: {row.approved_by}</div>
+                              )}
+                              {((isRejected || isBatal) && (row.rejected_by || row.catatan_approval)) && (
+                                <div className="text-[10px] text-gray-500 max-w-[150px] mx-auto truncate" title={row.catatan_approval || ""}>
+                                  {row.rejected_by ? `${row.rejected_by}: ` : ""}
+                                  {row.catatan_approval || "-"}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Tombol Proses Approval Program */}
+                          <td className="px-4 py-3.5 text-center">
+                            <div className="flex flex-wrap items-center justify-center gap-1.5 min-w-[175px]">
+                              {(isPending || isRejected) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleApprovePromo(row.kode_t_promosi, row.nama_promosi)}
+                                  className="px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-600 hover:text-white text-[11px] font-bold transition-all inline-flex items-center gap-1 shadow-2xs"
+                                  title="Approve program bundling"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Approve
+                                </button>
+                              )}
+                              {isPending && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRejectPromo(row.kode_t_promosi, row.nama_promosi)}
+                                  className="px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-600 hover:text-white text-[11px] font-bold transition-all inline-flex items-center gap-1 shadow-2xs"
+                                  title="Reject program bundling"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  Reject
+                                </button>
+                              )}
+                              {!isBatal && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelPromo(row.kode_t_promosi, row.nama_promosi)}
+                                  className="px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-700 hover:text-white text-[11px] font-bold transition-all inline-flex items-center gap-1 shadow-2xs"
+                                  title="Batalkan program bundling"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  Batal
+                                </button>
+                              )}
+                              {isBatal && (
+                                <span className="text-[11px] italic text-slate-400">Program Dibatalkan</span>
+                              )}
                             </div>
                           </td>
 
@@ -1038,8 +1277,17 @@ export default function PromoBundlingPage() {
                               <button
                                 type="button"
                                 onClick={() => handleOpenPrintModalForRow(row)}
-                                className="p-1.5 rounded-lg border border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100 transition-all shadow-2xs"
-                                title="Cetak Label Barcode Bundling"
+                                disabled={!isApproved}
+                                className={`p-1.5 rounded-lg border transition-all shadow-2xs ${
+                                  isApproved
+                                    ? "border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100"
+                                    : "border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed opacity-60"
+                                }`}
+                                title={
+                                  isApproved
+                                    ? "Cetak Label Barcode Bundling"
+                                    : "Harus Approved terlebih dahulu untuk mencetak label barcode"
+                                }
                               >
                                 <Printer className="w-4 h-4" />
                               </button>
@@ -1051,14 +1299,16 @@ export default function PromoBundlingPage() {
                               >
                                 <Eye className="w-4 h-4" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleEditPromo(row.kode_t_promosi)}
-                                className="p-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 transition-all"
-                                title="Edit Promo Bundling"
-                              >
-                                <Edit3 className="w-4 h-4" />
-                              </button>
+                              {!isBatal && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditPromo(row.kode_t_promosi)}
+                                  className="p-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 transition-all"
+                                  title="Edit Promo Bundling"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => handleDeletePromo(row.kode_t_promosi, row.nama_promosi)}
@@ -1834,7 +2084,7 @@ export default function PromoBundlingPage() {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-emerald-200/60 text-xs text-gray-700">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-emerald-200/60 text-xs text-gray-700">
                     <div>
                       <span className="text-gray-400 block text-[10px]">Kode Dokumen:</span>
                       <span className="font-mono font-semibold">{detailData.header?.kode_t_promosi}</span>
@@ -1851,7 +2101,37 @@ export default function PromoBundlingPage() {
                         {detailData.header?.time_from || "00:00"} - {detailData.header?.time_to || "23:59"}
                       </span>
                     </div>
+                    <div>
+                      <span className="text-gray-400 block text-[10px]">Status Approval:</span>
+                      <span
+                        className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                          getApprovalMeta(detailData.header?.status_approval).badgeClass
+                        }`}
+                      >
+                        {getApprovalMeta(detailData.header?.status_approval).label}
+                      </span>
+                    </div>
                   </div>
+                  {(detailData.header?.approved_by || detailData.header?.rejected_by || detailData.header?.catatan_approval) && (
+                    <div className="pt-2 border-t border-emerald-200/60 text-xs text-gray-600 flex flex-wrap gap-x-4 gap-y-1">
+                      {detailData.header?.approved_by && (
+                        <span>
+                          Disetujui oleh <strong>{detailData.header.approved_by}</strong> ({formatDate(detailData.header.approved_at)})
+                        </span>
+                      )}
+                      {detailData.header?.rejected_by && (
+                        <span>
+                          {Number(detailData.header?.status_approval) === 3 ? "Dibatalkan oleh" : "Ditolak oleh"}{" "}
+                          <strong>{detailData.header.rejected_by}</strong> ({formatDate(detailData.header.rejected_at)})
+                        </span>
+                      )}
+                      {detailData.header?.catatan_approval && (
+                        <span>
+                          Catatan: <em>{detailData.header.catatan_approval}</em>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Items in Bundling */}
@@ -1914,44 +2194,94 @@ export default function PromoBundlingPage() {
               </div>
             ) : null}
 
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setDetailModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 rounded-xl"
-              >
-                Tutup
-              </button>
-              {detailData && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {detailData && (Number(detailData.header?.status_approval ?? 0) === 0 || Number(detailData.header?.status_approval ?? 0) === 2) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApprovePromo(
+                        String(detailData.header?.kode_t_promosi || ""),
+                        String(detailData.header?.nama_promosi || "")
+                      )
+                    }
+                    className="px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-xs inline-flex items-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Approve
+                  </button>
+                )}
+                {detailData && Number(detailData.header?.status_approval ?? 0) === 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleRejectPromo(
+                        String(detailData.header?.kode_t_promosi || ""),
+                        String(detailData.header?.nama_promosi || "")
+                      )
+                    }
+                    className="px-3.5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-xs inline-flex items-center gap-1.5"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Reject
+                  </button>
+                )}
+                {detailData && Number(detailData.header?.status_approval ?? 0) !== 3 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCancelPromo(
+                        String(detailData.header?.kode_t_promosi || ""),
+                        String(detailData.header?.nama_promosi || "")
+                      )
+                    }
+                    className="px-3.5 py-2 text-xs font-bold text-white bg-slate-600 hover:bg-slate-700 rounded-xl shadow-xs inline-flex items-center gap-1.5"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    Batal
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto">
                 <button
                   type="button"
-                  onClick={() => {
-                    setPrintData({
-                      nama_promosi: detailData.header?.nama_promosi,
-                      barcode_bundling:
-                        detailData.bundling_header?.barcode_bundling || detailData.header?.barcode_bundling,
-                      total_harga_real: Number(detailData.bundling_header?.total_harga_real || 0),
-                      total_harga_bundling: Number(detailData.bundling_header?.total_harga_bundling || 0),
-                      total_diskon: Number(detailData.bundling_header?.total_diskon || 0),
-                      valid_from: detailData.header?.valid_from,
-                      valid_to: detailData.header?.valid_to,
-                      items: (detailData.bundling_items || []).map((b: any) => ({
-                        nama_barang: b.nama_barang,
-                        nama_varian: b.nama_varian,
-                        qty: Number(b.qty || 1),
-                        harga_real: Number(b.harga_real || 0),
-                        harga_promo: Number(b.harga_promo || 0),
-                      })),
-                    });
-                    setDetailModalOpen(false);
-                    setPrintModalOpen(true);
-                  }}
-                  className="px-4 py-2 text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 rounded-xl shadow-xs inline-flex items-center gap-1.5"
+                  onClick={() => setDetailModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 rounded-xl"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  Cetak Label Barcode Ini
+                  Tutup
                 </button>
-              )}
+                {detailData && Number(detailData.header?.status_approval ?? 0) === 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrintData({
+                        nama_promosi: detailData.header?.nama_promosi,
+                        barcode_bundling:
+                          detailData.bundling_header?.barcode_bundling || detailData.header?.barcode_bundling,
+                        total_harga_real: Number(detailData.bundling_header?.total_harga_real || 0),
+                        total_harga_bundling: Number(detailData.bundling_header?.total_harga_bundling || 0),
+                        total_diskon: Number(detailData.bundling_header?.total_diskon || 0),
+                        valid_from: detailData.header?.valid_from,
+                        valid_to: detailData.header?.valid_to,
+                        items: (detailData.bundling_items || []).map((b: any) => ({
+                          nama_barang: b.nama_barang,
+                          nama_varian: b.nama_varian,
+                          qty: Number(b.qty || 1),
+                          harga_real: Number(b.harga_real || 0),
+                          harga_promo: Number(b.harga_promo || 0),
+                        })),
+                      });
+                      setDetailModalOpen(false);
+                      setPrintModalOpen(true);
+                    }}
+                    className="px-4 py-2 text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 rounded-xl shadow-xs inline-flex items-center gap-1.5"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Cetak Label Barcode Ini
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
