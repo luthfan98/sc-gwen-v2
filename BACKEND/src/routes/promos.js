@@ -294,16 +294,23 @@ export default async function promoRoutes(fastify) {
 
     // Bundling records
     const bundlingItems = Array.isArray(payload.bundling_items) ? payload.bundling_items : [];
-    const barcodeBundling = String(payload.barcode_bundling || payload.header?.barcode_bundling || "").trim();
+    const bundlingHeader = payload.bundling_header || null;
+    const barcodeBundling = String(
+      payload.barcode_bundling || bundlingHeader?.barcode_bundling || payload.header?.barcode_bundling || ""
+    ).trim();
     if (!skipBundling && (bundlingItems.length > 0 || barcodeBundling)) {
-      let totalReal = Number(payload.total_harga_real || 0);
-      let totalBundling = Number(payload.total_harga_bundling || 0);
+      let totalReal = Number(payload.total_harga_real ?? bundlingHeader?.total_harga_real ?? 0);
+      let totalBundling = Number(payload.total_harga_bundling ?? bundlingHeader?.total_harga_bundling ?? 0);
 
       if (!totalReal || !totalBundling) {
         totalReal = bundlingItems.reduce((acc, it) => acc + (Number(it.harga_real || 0) * Number(it.qty || 1)), 0);
         totalBundling = bundlingItems.reduce((acc, it) => acc + (Number(it.harga_promo || 0) * Number(it.qty || 1)), 0);
       }
       const totalDiskon = Math.max(0, totalReal - totalBundling);
+      const isBatal = Number(bundlingHeader?.is_batal || payload.is_batal || 0) === 1 ? 1 : 0;
+      const canceledBy = bundlingHeader?.canceled_by ? String(bundlingHeader.canceled_by).trim() : null;
+      const canceledAt = normalizeDateTimeForDb(bundlingHeader?.canceled_at);
+      const cancelReason = bundlingHeader?.cancel_reason ? String(bundlingHeader.cancel_reason).trim() : null;
 
       if (barcodeBundling) {
         await trx
@@ -313,10 +320,19 @@ export default async function promoRoutes(fastify) {
           .input("total_harga_real", sql.Decimal(18, 2), totalReal)
           .input("total_harga_bundling", sql.Decimal(18, 2), totalBundling)
           .input("total_diskon", sql.Decimal(18, 2), totalDiskon)
+          .input("is_batal", sql.Bit, isBatal)
+          .input("canceled_by", sql.VarChar(100), canceledBy)
+          .input("canceled_at", sql.DateTime2, canceledAt)
+          .input("cancel_reason", sql.VarChar(255), cancelReason)
           .query(`
-            INSERT INTO dbo.GWEN_t_promosi_bundling
-            (kode_t_promosi, barcode_bundling, total_harga_real, total_harga_bundling, total_diskon)
-            VALUES (@kode_t_promosi, @barcode_bundling, @total_harga_real, @total_harga_bundling, @total_diskon);
+            IF OBJECT_ID('dbo.GWEN_t_promosi_bundling', 'U') IS NOT NULL
+            BEGIN
+              INSERT INTO dbo.GWEN_t_promosi_bundling
+              (kode_t_promosi, barcode_bundling, total_harga_real, total_harga_bundling, total_diskon,
+               is_batal, canceled_by, canceled_at, cancel_reason)
+              VALUES (@kode_t_promosi, @barcode_bundling, @total_harga_real, @total_harga_bundling, @total_diskon,
+                      @is_batal, @canceled_by, @canceled_at, @cancel_reason);
+            END
           `);
       }
 
@@ -342,11 +358,14 @@ export default async function promoRoutes(fastify) {
           .input("subtotal_promo", sql.Decimal(18, 2), subtotalPromo)
           .input("diskon_item", sql.Decimal(18, 2), diskonItem)
           .query(`
-            INSERT INTO dbo.GWEN_d_promosi_bundling_item
-            (kode_t_promosi, kode_barang_variant, nama_barang, nama_varian, barcode_varian,
-             qty, harga_real, harga_promo, subtotal_real, subtotal_promo, diskon_item)
-            VALUES (@kode_t_promosi, @kode_barang_variant, @nama_barang, @nama_varian, @barcode_varian,
-                    @qty, @harga_real, @harga_promo, @subtotal_real, @subtotal_promo, @diskon_item);
+            IF OBJECT_ID('dbo.GWEN_d_promosi_bundling_item', 'U') IS NOT NULL
+            BEGIN
+              INSERT INTO dbo.GWEN_d_promosi_bundling_item
+              (kode_t_promosi, kode_barang_variant, nama_barang, nama_varian, barcode_varian,
+               qty, harga_real, harga_promo, subtotal_real, subtotal_promo, diskon_item)
+              VALUES (@kode_t_promosi, @kode_barang_variant, @nama_barang, @nama_varian, @barcode_varian,
+                      @qty, @harga_real, @harga_promo, @subtotal_real, @subtotal_promo, @diskon_item);
+            END
           `);
       }
     }
@@ -520,6 +539,7 @@ export default async function promoRoutes(fastify) {
     req.input("time_from", sql.VarChar(8), formatTimeForDb(header.time_from));
     req.input("time_to", sql.VarChar(8), formatTimeForDb(header.time_to));
     req.input("jenis_sumber", sql.VarChar(20), header.jenis_sumber || null);
+    req.input("barcode_bundling", sql.VarChar(50), header.barcode_bundling || null);
     req.input("status_aktif", sql.Bit, Number(header.status_aktif) === 1 ? 1 : 0);
     const kasirApproval = Number(header.status_approval || 0) === 3 ? 2 : Number(header.status_approval || 0);
     req.input("status_approval", sql.Int, kasirApproval);
@@ -562,6 +582,7 @@ export default async function promoRoutes(fastify) {
         .input("time_from", sql.VarChar(8), formatTimeForDb(header.time_from))
         .input("time_to", sql.VarChar(8), formatTimeForDb(header.time_to))
         .input("jenis_sumber", sql.VarChar(20), header.jenis_sumber || null)
+        .input("barcode_bundling", sql.VarChar(50), header.barcode_bundling || null)
         .input("status_aktif", sql.Bit, Number(header.status_aktif) === 1 ? 1 : 0)
         .input("status_approval", sql.Int, kasirApproval)
         .input("budget_total", sql.Decimal(18, 2), header.budget_total != null ? Number(header.budget_total) : null)
@@ -619,7 +640,10 @@ export default async function promoRoutes(fastify) {
                archived_by = @archived_by,
                archived_at = @archived_at,
                archive_note = @archive_note
-           WHERE kode_t_promosi = @kode_t_promosi;`
+           WHERE kode_t_promosi = @kode_t_promosi;
+           IF COL_LENGTH('dbo.GWEN_t_promosi', 'barcode_bundling') IS NOT NULL
+             EXEC sp_executesql N'UPDATE dbo.GWEN_t_promosi SET barcode_bundling = @bb WHERE kode_t_promosi = @kp;',
+               N'@bb VARCHAR(50), @kp VARCHAR(50)', @bb = @barcode_bundling, @kp = @kode_t_promosi;`
         );
       return;
     }
@@ -634,6 +658,7 @@ export default async function promoRoutes(fastify) {
       .input("time_from", sql.VarChar(8), formatTimeForDb(header.time_from))
       .input("time_to", sql.VarChar(8), formatTimeForDb(header.time_to))
       .input("jenis_sumber", sql.VarChar(20), header.jenis_sumber || null)
+      .input("barcode_bundling", sql.VarChar(50), header.barcode_bundling || null)
       .input("status_aktif", sql.Bit, Number(header.status_aktif) === 1 ? 1 : 0)
       .input("status_approval", sql.Int, kasirApproval)
       .input("budget_total", sql.Decimal(18, 2), header.budget_total != null ? Number(header.budget_total) : null)
@@ -678,7 +703,10 @@ export default async function promoRoutes(fastify) {
            @payment_scope, @created_by, @created_at, @updated_by, @updated_at,
            @approved_by, @approved_at, @rejected_by, @rejected_at, @catatan_approval,
            @is_archived, @archived_by, @archived_at, @archive_note
-         );`
+         );
+         IF COL_LENGTH('dbo.GWEN_t_promosi', 'barcode_bundling') IS NOT NULL
+           EXEC sp_executesql N'UPDATE dbo.GWEN_t_promosi SET barcode_bundling = @bb WHERE kode_t_promosi = @kp;',
+             N'@bb VARCHAR(50), @kp VARCHAR(50)', @bb = @barcode_bundling, @kp = @kode_t_promosi;`
       );
   };
 
@@ -711,8 +739,8 @@ export default async function promoRoutes(fastify) {
         await trx.begin();
         try {
           await upsertPromoHeaderToTarget(trx, payload.header);
-          await deleteChildren(trx, kode, { skipBundling: true });
-          await insertChildren(trx, kode, payload, { skipBundling: true });
+          await deleteChildren(trx, kode, { skipBundling: false });
+          await insertChildren(trx, kode, payload, { skipBundling: false });
           await trx.commit();
           const result = {
             label: target.label,
