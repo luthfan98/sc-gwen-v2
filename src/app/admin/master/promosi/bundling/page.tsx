@@ -21,6 +21,7 @@ import {
   Printer,
   RefreshCw,
   Search,
+  ShieldCheck,
   Store,
   Tag,
   Trash2,
@@ -83,7 +84,7 @@ interface PromoBundlingRow {
   time_from: string | null;
   time_to: string | null;
   jenis_sumber: string;
-  status_aktif: number | boolean;
+  status_aktif: number;
   status_approval: number;
   approved_by?: string | null;
   approved_at?: string | null;
@@ -256,12 +257,12 @@ export default function PromoBundlingPage() {
         const data = await res.json();
         const list = Array.isArray(data)
           ? data
-              .filter((row) => Number(row?.status ?? 1) === 1)
-              .map((row) => ({
-                kode_toko: String(row.kode_toko || ""),
-                nama_toko: String(row.nama_toko || row.kode_toko || ""),
-              }))
-              .filter((row) => row.kode_toko)
+            .filter((row) => Number(row?.status ?? 1) === 1)
+            .map((row) => ({
+              kode_toko: String(row.kode_toko || ""),
+              nama_toko: String(row.nama_toko || row.kode_toko || ""),
+            }))
+            .filter((row) => row.kode_toko)
           : [];
         setTokoOptions(list);
         if (selectAllToko) {
@@ -284,20 +285,20 @@ export default function PromoBundlingPage() {
         const data = await res.json();
         const list: MasterItemVariant[] = Array.isArray(data)
           ? data
-              .filter((row) => Number(row?.is_aktif ?? 1) === 1)
-              .map((row) => ({
-                kode_barang_variant: String(row.kode_barang_variant || ""),
-                nama_barang: String(row.nama_barang || "").trim(),
-                nama_varian: String(row.nama_varian || "").trim(),
-                nama_merk: row.nama_merk ? String(row.nama_merk).trim() : null,
-                kode_supplier: row.kode_supplier ? String(row.kode_supplier).trim() : null,
-                nama_supplier: row.nama_supplier ? String(row.nama_supplier).trim() : null,
-                barcode_varian: row.barcode_varian ? String(row.barcode_varian).trim() : null,
-                stok_gudang: row.stok_gudang ?? null,
-                stok_toko: row.stok_toko ?? null,
-                harga_real: Number(row.harga_aktif_offline_1 || row.harga_het || 0),
-              }))
-              .filter((row) => row.kode_barang_variant)
+            .filter((row) => Number(row?.is_aktif ?? 1) === 1)
+            .map((row) => ({
+              kode_barang_variant: String(row.kode_barang_variant || ""),
+              nama_barang: String(row.nama_barang || "").trim(),
+              nama_varian: String(row.nama_varian || "").trim(),
+              nama_merk: row.nama_merk ? String(row.nama_merk).trim() : null,
+              kode_supplier: row.kode_supplier ? String(row.kode_supplier).trim() : null,
+              nama_supplier: row.nama_supplier ? String(row.nama_supplier).trim() : null,
+              barcode_varian: row.barcode_varian ? String(row.barcode_varian).trim() : null,
+              stok_gudang: row.stok_gudang ?? null,
+              stok_toko: row.stok_toko ?? null,
+              harga_real: Number(row.harga_aktif_offline_1 || row.harga_het || 0),
+            }))
+            .filter((row) => row.kode_barang_variant)
           : [];
         setItems(list);
       } catch (err) {
@@ -318,11 +319,11 @@ export default function PromoBundlingPage() {
         const data = await res.json();
         const list = Array.isArray(data)
           ? data
-              .map((row) => ({
-                kode_supplier: String(row.kode_supplier || "").trim(),
-                nama_supplier: String(row.nama_supplier || row.kode_supplier || "").trim(),
-              }))
-              .filter((row) => row.kode_supplier)
+            .map((row) => ({
+              kode_supplier: String(row.kode_supplier || "").trim(),
+              nama_supplier: String(row.nama_supplier || row.kode_supplier || "").trim(),
+            }))
+            .filter((row) => row.kode_supplier)
           : [];
         setSupplierOptions(list);
       } catch (err) {
@@ -974,11 +975,10 @@ export default function PromoBundlingPage() {
             <button
               type="button"
               onClick={() => setTab("list")}
-              className={`px-4 py-2.5 rounded-xl font-medium text-sm transition-all flex items-center gap-2 ${
-                tab === "list"
-                  ? "bg-white text-emerald-900 shadow-md font-semibold"
-                  : "bg-emerald-900/60 text-emerald-100 hover:bg-emerald-900/90 border border-emerald-600/40"
-              }`}
+              className={`px-4 py-2.5 rounded-xl font-medium text-sm transition-all flex items-center gap-2 ${tab === "list"
+                ? "bg-white text-emerald-900 shadow-md font-semibold"
+                : "bg-emerald-900/60 text-emerald-100 hover:bg-emerald-900/90 border border-emerald-600/40"
+                }`}
             >
               <Layers className="w-4 h-4" />
               Daftar Promo Bundling
@@ -991,11 +991,10 @@ export default function PromoBundlingPage() {
             <button
               type="button"
               onClick={handleOpenCreateForm}
-              className={`px-4 py-2.5 rounded-xl font-medium text-sm transition-all flex items-center gap-2 ${
-                tab === "create"
-                  ? "bg-emerald-400 text-emerald-950 font-bold shadow-lg"
-                  : "bg-emerald-500 text-white hover:bg-emerald-400 hover:text-emerald-950 shadow-sm"
-              }`}
+              className={`px-4 py-2.5 rounded-xl font-medium text-sm transition-all flex items-center gap-2 ${tab === "create"
+                ? "bg-emerald-400 text-emerald-950 font-bold shadow-lg"
+                : "bg-emerald-500 text-white hover:bg-emerald-400 hover:text-emerald-950 shadow-sm"
+                }`}
             >
               <Plus className="w-4 h-4" />
               + Tambah Promo Bundling
@@ -1022,15 +1021,13 @@ export default function PromoBundlingPage() {
                   key={pill.key}
                   type="button"
                   onClick={() => setStatusApprovalFilter(pill.key)}
-                  className={`px-3.5 py-2.5 rounded-xl border text-left transition-all flex items-center justify-between shadow-2xs ${
-                    isActive ? `${pill.activeCls} shadow-sm font-bold` : `${pill.idleCls} font-semibold`
-                  }`}
+                  className={`px-3.5 py-2.5 rounded-xl border text-left transition-all flex items-center justify-between shadow-2xs ${isActive ? `${pill.activeCls} shadow-sm font-bold` : `${pill.idleCls} font-semibold`
+                    }`}
                 >
                   <span className="text-xs truncate">{pill.label}</span>
                   <span
-                    className={`ml-2 px-2 py-0.5 rounded-full text-xs font-extrabold ${
-                      isActive ? "bg-white/20 text-white" : "bg-white/80 text-gray-800 border border-black/5"
-                    }`}
+                    className={`ml-2 px-2 py-0.5 rounded-full text-xs font-extrabold ${isActive ? "bg-white/20 text-white" : "bg-white/80 text-gray-800 border border-black/5"
+                      }`}
                   >
                     {pill.count}
                   </span>
@@ -1207,15 +1204,14 @@ export default function PromoBundlingPage() {
                               </span>
                               <div>
                                 <span
-                                  className={`text-[10px] font-medium ${
-                                    Number(row.status_aktif) === 1 && isApproved ? "text-emerald-700" : "text-gray-400"
-                                  }`}
+                                  className={`text-[10px] font-medium ${row.status_aktif === 1 && isApproved ? "text-emerald-700" : "text-gray-400"
+                                    }`}
                                 >
-                                  {Number(row.status_aktif) === 1 && isApproved
+                                  {row.status_aktif === 1 && isApproved
                                     ? "● Aktif"
                                     : isBatal
-                                    ? "✕ Dibatalkan"
-                                    : "○ Nonaktif"}
+                                      ? "✕ Dibatalkan"
+                                      : "○ Nonaktif"}
                                 </span>
                               </div>
                               {(isApproved && row.approved_by) && (
@@ -1278,11 +1274,10 @@ export default function PromoBundlingPage() {
                                 type="button"
                                 onClick={() => handleOpenPrintModalForRow(row)}
                                 disabled={!isApproved}
-                                className={`p-1.5 rounded-lg border transition-all shadow-2xs ${
-                                  isApproved
-                                    ? "border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100"
-                                    : "border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed opacity-60"
-                                }`}
+                                className={`p-1.5 rounded-lg border transition-all shadow-2xs ${isApproved
+                                  ? "border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100"
+                                  : "border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed opacity-60"
+                                  }`}
                                 title={
                                   isApproved
                                     ? "Cetak Label Barcode Bundling"
@@ -1626,11 +1621,10 @@ export default function PromoBundlingPage() {
                             type="button"
                             disabled={alreadyAdded}
                             onClick={() => handleAddItemToBundling(it)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1 ${
-                              alreadyAdded
-                                ? "bg-gray-100 text-gray-400 border border-gray-200 cursor-not-allowed"
-                                : "bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs"
-                            }`}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1 ${alreadyAdded
+                              ? "bg-gray-100 text-gray-400 border border-gray-200 cursor-not-allowed"
+                              : "bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs"
+                              }`}
                           >
                             <Plus className="w-3.5 h-3.5" />
                             {alreadyAdded ? "Sudah Dipilih" : "Tambah"}
@@ -1746,11 +1740,10 @@ export default function PromoBundlingPage() {
                                   )
                                 }
                                 placeholder="0"
-                                className={`w-full pl-8 pr-2 py-1.5 text-right font-bold text-sm rounded-lg border focus:outline-none focus:ring-2 ${
-                                  isZeroPromo
-                                    ? "border-rose-400 bg-rose-50 text-rose-900 focus:ring-rose-500"
-                                    : "border-emerald-300 bg-white text-emerald-900 focus:ring-emerald-500"
-                                }`}
+                                className={`w-full pl-8 pr-2 py-1.5 text-right font-bold text-sm rounded-lg border focus:outline-none focus:ring-2 ${isZeroPromo
+                                  ? "border-rose-400 bg-rose-50 text-rose-900 focus:ring-rose-500"
+                                  : "border-emerald-300 bg-white text-emerald-900 focus:ring-emerald-500"
+                                  }`}
                               />
                             </div>
                             {isZeroPromo ? (
@@ -1937,22 +1930,20 @@ export default function PromoBundlingPage() {
                 <button
                   type="button"
                   onClick={() => setPrintLabelSize("70x40")}
-                  className={`px-2.5 py-1 rounded-lg font-medium border ${
-                    printLabelSize === "70x40"
-                      ? "bg-emerald-50 text-emerald-800 border-emerald-400 font-bold"
-                      : "bg-gray-50 text-gray-600 border-gray-200"
-                  }`}
+                  className={`px-2.5 py-1 rounded-lg font-medium border ${printLabelSize === "70x40"
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-400 font-bold"
+                    : "bg-gray-50 text-gray-600 border-gray-200"
+                    }`}
                 >
                   Thermal 70 x 40 mm
                 </button>
                 <button
                   type="button"
                   onClick={() => setPrintLabelSize("50x30")}
-                  className={`px-2.5 py-1 rounded-lg font-medium border ${
-                    printLabelSize === "50x30"
-                      ? "bg-emerald-50 text-emerald-800 border-emerald-400 font-bold"
-                      : "bg-gray-50 text-gray-600 border-gray-200"
-                  }`}
+                  className={`px-2.5 py-1 rounded-lg font-medium border ${printLabelSize === "50x30"
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-400 font-bold"
+                    : "bg-gray-50 text-gray-600 border-gray-200"
+                    }`}
                 >
                   Thermal 50 x 30 mm
                 </button>
@@ -1964,7 +1955,7 @@ export default function PromoBundlingPage() {
               <div
                 id="printable-bundle-label"
                 className={`bg-white text-black p-4 border border-gray-300 rounded-lg shadow-sm text-center flex flex-col items-center justify-between mx-auto ${
-                  printLabelSize === "70x40" ? "w-[300px] min-h-[220px]" : "w-[240px] min-h-[180px]"
+                  printLabelSize === "70x40" ? "w-[300px] min-h-[165px]" : "w-[240px] min-h-[135px]"
                 }`}
               >
                 {/* Store Header */}
@@ -1981,26 +1972,13 @@ export default function PromoBundlingPage() {
                 </div>
 
                 {/* Barcode Visual */}
-                <div className="my-1 w-full flex justify-center">
+                <div className="my-1.5 w-full flex justify-center">
                   <BarcodeVisual
                     value={printData.barcode_bundling}
                     width={printLabelSize === "70x40" ? 1.6 : 1.3}
-                    height={printLabelSize === "70x40" ? 42 : 32}
+                    height={printLabelSize === "70x40" ? 44 : 34}
                     fontSize={printLabelSize === "70x40" ? 12 : 10}
                   />
-                </div>
-
-                {/* Package Items Snippet */}
-                <div className="text-[10px] text-gray-800 w-full text-left bg-gray-50 p-1.5 rounded border border-gray-200 my-1 space-y-0.5">
-                  <div className="font-bold text-[9px] uppercase tracking-wider text-gray-600">Isi Paket:</div>
-                  {printData.items.slice(0, 4).map((it, i) => (
-                    <div key={i} className="truncate text-[9px] leading-tight">
-                      • {it.qty}x {it.nama_barang} ({it.nama_varian || "Std"})
-                    </div>
-                  ))}
-                  {printData.items.length > 4 && (
-                    <div className="text-[8px] text-gray-500 italic">+{printData.items.length - 4} item lainnya</div>
-                  )}
                 </div>
 
                 {/* Price Display */}
@@ -2104,9 +2082,8 @@ export default function PromoBundlingPage() {
                     <div>
                       <span className="text-gray-400 block text-[10px]">Status Approval:</span>
                       <span
-                        className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                          getApprovalMeta(detailData.header?.status_approval).badgeClass
-                        }`}
+                        className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold ${getApprovalMeta(detailData.header?.status_approval).badgeClass
+                          }`}
                       >
                         {getApprovalMeta(detailData.header?.status_approval).label}
                       </span>
