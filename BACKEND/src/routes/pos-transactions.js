@@ -145,7 +145,7 @@ export default async function posTransactionRoutes(fastify) {
 
       const topClause = limit != null ? "TOP (@limit)" : "";
       const res = await req.query(`
-        WITH promo_discount AS (
+        WITH pu_agg AS (
           SELECT
             pu.central_trx_code,
             SUM(
@@ -166,6 +166,29 @@ export default async function posTransactionRoutes(fastify) {
           LEFT JOIN dbo.GWEN_t_promosi p
             ON p.kode_t_promosi = pu.promo_code
           GROUP BY pu.central_trx_code
+        ),
+        pip_agg AS (
+          SELECT
+            pip.central_trx_code,
+            SUM(
+              CASE
+                WHEN UPPER(ISNULL(p.jenis_sumber, '')) IN ('DISTRIBUTOR', 'DIST', 'DISTRIBUSI')
+                  THEN ISNULL(pip.discount, 0)
+                ELSE 0
+              END
+            ) AS diskon_distributor,
+            SUM(
+              CASE
+                WHEN UPPER(ISNULL(p.jenis_sumber, '')) IN ('DISTRIBUTOR', 'DIST', 'DISTRIBUSI')
+                  THEN 0
+                ELSE ISNULL(pip.discount, 0)
+              END
+            ) AS diskon_principle
+          FROM dbo.pos_transaction_item_promos_central pip
+          LEFT JOIN dbo.GWEN_t_promosi p
+            ON p.kode_t_promosi = pip.promo_code
+          WHERE ISNULL(pip.is_active, 1) = 1
+          GROUP BY pip.central_trx_code
         )
         SELECT ${topClause}
           t.created_at,
@@ -176,16 +199,32 @@ export default async function posTransactionRoutes(fastify) {
           t.method,
           t.subtotal AS penjualan_total,
           t.fee_amount AS charge_transaksi,
-          ISNULL(promo.diskon_principle, 0) AS diskon_principle,
-          ISNULL(promo.diskon_distributor, 0) AS diskon_distributor,
+          CASE
+            WHEN pu.central_trx_code IS NOT NULL THEN ISNULL(pu.diskon_principle, 0)
+            WHEN pip.central_trx_code IS NOT NULL THEN ISNULL(pip.diskon_principle, 0)
+            WHEN ISNULL(t.promo_discount, 0) > 0 AND UPPER(ISNULL(tp.jenis_sumber, '')) NOT IN ('DISTRIBUTOR', 'DIST', 'DISTRIBUSI')
+              THEN ISNULL(t.promo_discount, 0)
+            ELSE 0
+          END AS diskon_principle,
+          CASE
+            WHEN pu.central_trx_code IS NOT NULL THEN ISNULL(pu.diskon_distributor, 0)
+            WHEN pip.central_trx_code IS NOT NULL THEN ISNULL(pip.diskon_distributor, 0)
+            WHEN ISNULL(t.promo_discount, 0) > 0 AND UPPER(ISNULL(tp.jenis_sumber, '')) IN ('DISTRIBUTOR', 'DIST', 'DISTRIBUSI')
+              THEN ISNULL(t.promo_discount, 0)
+            ELSE 0
+          END AS diskon_distributor,
           CAST(0 AS DECIMAL(18, 2)) AS retur,
           t.manual_discount AS diskon_manual,
           t.total AS total_bersih,
           t.status,
           audit.audit_status
         FROM dbo.pos_transactions_central t
-        LEFT JOIN promo_discount promo
-          ON promo.central_trx_code = t.central_trx_code
+        LEFT JOIN pu_agg pu
+          ON pu.central_trx_code = t.central_trx_code
+        LEFT JOIN pip_agg pip
+          ON pip.central_trx_code = t.central_trx_code
+        LEFT JOIN dbo.GWEN_t_promosi tp
+          ON tp.kode_t_promosi = t.promo_code
         OUTER APPLY (
           SELECT TOP 1
             a.audit_status
@@ -322,6 +361,11 @@ export default async function posTransactionRoutes(fastify) {
             SELECT DISTINCT central_trx_code, promo_code
             FROM dbo.pos_promo_usage_central
             WHERE promo_code IS NOT NULL AND LTRIM(RTRIM(promo_code)) <> ''
+            UNION
+            SELECT DISTINCT central_trx_code, promo_code
+            FROM dbo.pos_transaction_item_promos_central
+            WHERE ISNULL(is_active, 1) = 1
+              AND promo_code IS NOT NULL AND LTRIM(RTRIM(promo_code)) <> ''
           ) p
           GROUP BY central_trx_code
         )
@@ -1111,7 +1155,31 @@ export default async function posTransactionRoutes(fastify) {
           WHERE central_trx_code = @trx
           ORDER BY created_at DESC;
         `);
-      return reply.send(res.recordset || []);
+      if (res.recordset?.length) {
+        return reply.send(res.recordset);
+      }
+      const fallbackRes = await pool
+        .request()
+        .input("trx", sql.VarChar, trxCode)
+        .query(`
+          SELECT
+            central_trx_code,
+            MAX(source_trx_code) AS source_trx_code,
+            MAX(source_kasir) AS source_kasir,
+            MAX(source_db) AS source_db,
+            promo_code,
+            MAX(promo_name) AS promo_name,
+            SUM(CAST(ISNULL(qty, 0) AS int)) AS qty,
+            SUM(CAST(ISNULL(discount, 0) AS decimal(18, 2))) AS discount,
+            SUM(CAST(ISNULL(line_total, 0) AS decimal(18, 2))) AS total,
+            MAX(created_at) AS created_at
+          FROM dbo.pos_transaction_item_promos_central
+          WHERE central_trx_code = @trx
+            AND ISNULL(is_active, 1) = 1
+          GROUP BY central_trx_code, promo_code
+          ORDER BY MAX(created_at) DESC;
+        `);
+      return reply.send(fallbackRes.recordset || []);
     } catch (err) {
       fastify.log.error({ err }, "Failed fetch promo usage by trx");
       return reply.code(500).send({ message: "Gagal memuat detail promo" });
