@@ -17,7 +17,9 @@ export default async function supplierDepositRoutes(fastify) {
       let queryKontrabon = `
         SELECT no_kontrabon, biaya_lain
         FROM dbo.GWEN_t_kontrabon
-        WHERE biaya_lain IS NOT NULL AND LEN(biaya_lain) > 4
+        WHERE ISNULL(status, 1) = 1
+          AND biaya_lain IS NOT NULL
+          AND LEN(biaya_lain) > 4
       `;
       if (excludeKontrabon) {
         kontrabonReq.input("exclude_kontrabon", sql.VarChar(255), excludeKontrabon);
@@ -38,12 +40,15 @@ export default async function supplierDepositRoutes(fastify) {
         }
       }
 
-      // Check ledger mutasi KELUAR vs revert MASUK
+      // Check ledger mutasi KELUAR (excluding cancellation reversals) vs revert MASUK
       const ledgerOutRes = await pool.request().query(`
         SELECT id_ledger, kode_mutasi, tipe_mutasi, kode_ref, keterangan, nominal
         FROM dbo.GWEN_t_supplier_deposit_ledger
         WHERE kode_ref IS NOT NULL
-          AND (tipe_mutasi = 'KELUAR' OR kode_mutasi LIKE 'MUT.DEP.ADJ.IN%')
+          AND (
+            (tipe_mutasi = 'KELUAR' AND kode_mutasi NOT LIKE 'MUT.DEP.BATAL.%')
+            OR kode_mutasi LIKE 'MUT.DEP.ADJ.IN%'
+          )
       `);
 
       const ledgerNetClaim = new Map();
@@ -95,6 +100,7 @@ export default async function supplierDepositRoutes(fastify) {
             ON s.kode_supplier COLLATE DATABASE_DEFAULT = r.kode_supplier COLLATE DATABASE_DEFAULT
           WHERE r.kode_supplier COLLATE DATABASE_DEFAULT = @kode_supplier COLLATE DATABASE_DEFAULT
             AND ISNULL(r.total_nominal, 0) > 0
+            AND UPPER(ISNULL(r.status_retur, '')) <> 'BATAL'
           ORDER BY r.tgl DESC, r.kode_t_retur_supplier DESC;
         `);
 

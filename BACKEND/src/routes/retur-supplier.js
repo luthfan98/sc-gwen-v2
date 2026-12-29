@@ -1,4 +1,5 @@
 import { nowWib } from "../utils/wib-time.js";
+import { syncCanceledReturDeposit } from "./retur-deposit-helper.js";
 
 const STATUS_LIST = ["Draft", "Diproses", "Selesai"];
 const CANCEL_RETURE_KET = "BATAL RETUR SUPPLIER";
@@ -463,7 +464,7 @@ export default async function returSupplierRoutes(fastify) {
       const headerRes = await new sql.Request(tx)
         .input("kode_t_retur_supplier", sql.VarChar(255), kode)
         .query(`
-          SELECT TOP 1 kode_t_retur_supplier, kode_gudang
+          SELECT TOP 1 kode_t_retur_supplier, kode_gudang, kode_supplier, nama_supplier, status_retur
           FROM dbo.GWEN_t_retur_supplier WITH (UPDLOCK, ROWLOCK)
           WHERE kode_t_retur_supplier = @kode_t_retur_supplier;
         `);
@@ -640,6 +641,29 @@ export default async function returSupplierRoutes(fastify) {
           ) x
           WHERE t.kode_t_retur_supplier = @kode_t_retur_supplier;
         `);
+
+      const updatedHeaderRes = await new sql.Request(tx)
+        .input("kode_t_retur_supplier", sql.VarChar(255), kode)
+        .query(`
+          SELECT TOP 1 total_nominal, status_retur
+          FROM dbo.GWEN_t_retur_supplier
+          WHERE kode_t_retur_supplier = @kode_t_retur_supplier;
+        `);
+      const updatedHeader = updatedHeaderRes.recordset?.[0];
+      const effectiveNextNominal =
+        String(updatedHeader?.status_retur || header.status_retur || "").trim().toUpperCase() === "BATAL"
+          ? 0
+          : Number(updatedHeader?.total_nominal || 0);
+
+      await syncCanceledReturDeposit(tx, {
+        kodeRetur: kode,
+        kodeSupplier: header.kode_supplier,
+        namaSupplier: header.nama_supplier,
+        nextTotalNominal: effectiveNextNominal,
+        actor: canceledBy,
+        tglMutasi: now,
+        reason: alasan,
+      });
 
       await tx.commit();
       return reply.send({

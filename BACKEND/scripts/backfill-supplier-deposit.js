@@ -1,4 +1,5 @@
 import { config } from "../src/config/index.js";
+import { syncCanceledReturDeposit } from "../src/routes/retur-deposit-helper.js";
 import sql from "mssql";
 
 export async function runBackfill(pool) {
@@ -25,10 +26,20 @@ export async function runBackfill(pool) {
       LEFT JOIN dbo.m_supplier s
         ON s.kode_supplier COLLATE DATABASE_DEFAULT = r.kode_supplier COLLATE DATABASE_DEFAULT
       WHERE ISNULL(r.total_nominal, 0) > 0
+        AND UPPER(ISNULL(r.status_retur, '')) <> 'BATAL'
       ORDER BY r.created_at ASC, r.kode_t_retur_supplier ASC;
     `);
 
     console.log(`Found ${returs.recordset.length} retur records with nominal > 0.`);
+
+    const maxBfRes = await dbPool.request().query(`
+      SELECT TOP 1 kode_mutasi
+      FROM dbo.GWEN_t_supplier_deposit_ledger
+      WHERE kode_mutasi LIKE 'MUT.DEP.BF.%'
+      ORDER BY LEN(kode_mutasi) DESC, kode_mutasi DESC;
+    `);
+    const maxBfMatch = String(maxBfRes.recordset?.[0]?.kode_mutasi || "").match(/(\d+)$/);
+    let nextBfSeq = maxBfMatch ? Number(maxBfMatch[1]) : 0;
 
     let insertedCount = 0;
     let skippedCount = 0;
@@ -72,7 +83,8 @@ export async function runBackfill(pool) {
 
         const saldoAwal = Number(suppRes.recordset?.[0]?.saldo_deposit || 0);
         const saldoAkhir = saldoAwal + nominal;
-        const kodeMutasi = `MUT.DEP.BF.${String(i + 1).padStart(5, "0")}`;
+        nextBfSeq += 1;
+        const kodeMutasi = `MUT.DEP.BF.${String(nextBfSeq).padStart(5, "0")}`;
 
         // Insert into ledger
         await new sql.Request(tx)
@@ -136,8 +148,69 @@ export async function runBackfill(pool) {
       }
     }
 
-    console.log(`Backfill finished: ${insertedCount} inserted, ${skippedCount} skipped.`);
-    return { insertedCount, skippedCount, totalProcessed: returs.recordset.length };
+    // Phase 2: Reconcile returs where items/header were canceled after deposit MASUK was recorded
+    const canceledMismatchRes = await dbPool.request().query(`
+      SELECT
+        r.kode_t_retur_supplier,
+        r.kode_supplier,
+        COALESCE(
+          s.nama COLLATE DATABASE_DEFAULT,
+          r.nama_supplier COLLATE DATABASE_DEFAULT,
+          r.kode_supplier COLLATE DATABASE_DEFAULT
+        ) AS nama_supplier,
+        CASE
+          WHEN UPPER(ISNULL(r.status_retur, '')) = 'BATAL' THEN 0
+          ELSE ISNULL(r.total_nominal, 0)
+        END AS effective_total_nominal,
+        r.updated_by,
+        r.updated_at
+      FROM dbo.GWEN_t_retur_supplier r
+      LEFT JOIN dbo.m_supplier s
+        ON s.kode_supplier COLLATE DATABASE_DEFAULT = r.kode_supplier COLLATE DATABASE_DEFAULT
+      INNER JOIN (
+        SELECT
+          kode_ref,
+          SUM(CASE WHEN tipe_mutasi = 'MASUK' AND kode_mutasi NOT LIKE 'MUT.DEP.ADJ.%' THEN nominal ELSE 0 END) AS total_masuk,
+          SUM(CASE WHEN tipe_mutasi = 'KELUAR' AND kode_mutasi LIKE 'MUT.DEP.BATAL.%' THEN nominal ELSE 0 END) AS total_batal_keluar
+        FROM dbo.GWEN_t_supplier_deposit_ledger
+        WHERE kode_ref LIKE 'RTS.%'
+        GROUP BY kode_ref
+      ) l ON l.kode_ref = r.kode_t_retur_supplier
+      WHERE (ISNULL(l.total_masuk, 0) - ISNULL(l.total_batal_keluar, 0))
+        - (CASE WHEN UPPER(ISNULL(r.status_retur, '')) = 'BATAL' THEN 0 ELSE ISNULL(r.total_nominal, 0) END) > 0.01;
+    `);
+
+    let canceledAdjustedCount = 0;
+    for (const row of canceledMismatchRes.recordset || []) {
+      const tx = new sql.Transaction(dbPool);
+      await tx.begin();
+      try {
+        const resSync = await syncCanceledReturDeposit(tx, {
+          kodeRetur: row.kode_t_retur_supplier,
+          kodeSupplier: row.kode_supplier,
+          namaSupplier: row.nama_supplier,
+          nextTotalNominal: Number(row.effective_total_nominal || 0),
+          actor: row.updated_by || "Backfill",
+          tglMutasi: row.updated_at ? new Date(row.updated_at) : new Date(),
+          reason: "Sinkronisasi Pembatalan Retur",
+        });
+        await tx.commit();
+        if (!resSync.skipped) canceledAdjustedCount += 1;
+      } catch (err) {
+        await tx.rollback().catch(() => {});
+        console.error(`Error reconciling canceled retur ${row.kode_t_retur_supplier}:`, err);
+      }
+    }
+
+    console.log(
+      `Backfill finished: ${insertedCount} inserted, ${skippedCount} skipped, ${canceledAdjustedCount} canceled reconciled.`
+    );
+    return {
+      insertedCount,
+      skippedCount,
+      canceledAdjustedCount,
+      totalProcessed: returs.recordset.length,
+    };
   } finally {
     if (shouldClose) await dbPool.close();
   }
