@@ -2465,26 +2465,104 @@ export default async function kontrabonRoutes(fastify) {
   fastify.patch("/:no/status", async (request, reply) => {
     const { no } = request.params || {};
     const { status, updated_by } = request.body || {};
-    if (!no) return reply.code(400).send({ message: "no_kontrabon wajib diisi" });
+    const noKontrabon = String(no || "").trim();
+    if (!noKontrabon) return reply.code(400).send({ message: "no_kontrabon wajib diisi" });
     const nextStatus = Number.isFinite(Number(status)) ? Number(status) : 0;
+    const actor = String(updated_by || "Admin").trim() || "Admin";
+    const now = new Date();
+    const tx = new sql.Transaction(pool);
+    let txStarted = false;
     try {
-      const req = pool.request();
-      req.input("no_kontrabon", sql.VarChar(255), String(no));
-      req.input("status", sql.Int, nextStatus);
-      req.input("updated_by", sql.VarChar(100), updated_by || "Admin");
-      req.input("updated_at", sql.DateTime2, new Date());
-      const result = await req.query(`
-        UPDATE dbo.GWEN_t_kontrabon
-        SET status = @status,
-            updated_by = @updated_by,
-            updated_at = @updated_at
-        WHERE no_kontrabon = @no_kontrabon;
-      `);
-      if (result.rowsAffected?.[0] === 0) {
+      await tx.begin();
+      txStarted = true;
+
+      const existingRes = await new sql.Request(tx)
+        .input("no_kontrabon", sql.VarChar(255), noKontrabon)
+        .query(`
+          SELECT TOP 1
+            no_kontrabon,
+            kode_supplier,
+            tgl_kontrabon,
+            status_paid
+          FROM dbo.GWEN_t_kontrabon
+          WHERE no_kontrabon = @no_kontrabon;
+        `);
+      const existingRow = existingRes.recordset?.[0];
+      if (!existingRow) {
+        await tx.rollback();
+        txStarted = false;
         return reply.code(404).send({ message: "Kontrabon tidak ditemukan" });
       }
+
+      if (nextStatus === 0) {
+        const isPaidStatus = String(existingRow.status_paid || "").trim().toUpperCase() === "PAID";
+        const paidTagihanRes = await new sql.Request(tx)
+          .input("no_invoice", sql.VarChar(255), noKontrabon)
+          .query(`
+            SELECT TOP 1 kode_t_tagihan
+            FROM dbo.GWEN_t_tagihan
+            WHERE no_invoice = @no_invoice
+              AND ISNULL(is_void, 0) = 0
+              AND (ISNULL(is_lunas, 0) = 1 OR ISNULL(total_dibayar, 0) > 0);
+          `);
+        if (isPaidStatus || paidTagihanRes.recordset?.length > 0) {
+          await tx.rollback();
+          txStarted = false;
+          return reply.code(409).send({
+            message: "Kontrabon yang sudah memiliki pembayaran/lunas tidak dapat dinonaktifkan",
+          });
+        }
+
+        await new sql.Request(tx)
+          .input("no_invoice", sql.VarChar(255), noKontrabon)
+          .input("void_by", sql.VarChar(100), actor)
+          .input("void_at", sql.DateTime2, now)
+          .input("updated_by", sql.VarChar(100), actor)
+          .input("updated_at", sql.DateTime2, now)
+          .query(`
+            UPDATE dbo.GWEN_t_tagihan
+            SET is_void = 1,
+                status = 0,
+                void_by = @void_by,
+                void_at = @void_at,
+                updated_by = @updated_by,
+                updated_at = @updated_at
+            WHERE no_invoice = @no_invoice
+              AND ISNULL(is_void, 0) = 0
+              AND ISNULL(status, 1) = 1
+              AND ISNULL(is_lunas, 0) = 0
+              AND ISNULL(total_dibayar, 0) = 0;
+          `);
+
+        await syncKontrabonDepositMutasi(tx, {
+          noKontrabon,
+          kodeSupplier: existingRow.kode_supplier,
+          tglKontrabon: existingRow.tgl_kontrabon,
+          biayaLain: [],
+          createdBy: actor,
+        });
+      }
+
+      await new sql.Request(tx)
+        .input("no_kontrabon", sql.VarChar(255), noKontrabon)
+        .input("status", sql.Int, nextStatus)
+        .query(`
+          UPDATE dbo.GWEN_t_kontrabon
+          SET status = @status
+          WHERE no_kontrabon = @no_kontrabon;
+        `);
+
+      await tx.commit();
+      txStarted = false;
       return reply.send({ message: "Status kontrabon diperbarui" });
     } catch (err) {
+      if (txStarted) {
+        try {
+          await tx.rollback();
+        } catch {
+          // ignore rollback error
+        }
+      }
       fastify.log.error({ err }, "Failed update kontrabon status");
       return reply.code(500).send({ message: "Gagal update status kontrabon" });
     }
